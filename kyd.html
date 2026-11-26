@@ -1,0 +1,418 @@
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Teachable Machine + Arduino</title>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+
+<style>
+body {
+    font-family: Arial, sans-serif;
+    background: #101827;
+    color: white;
+    text-align: center;
+    padding: 20px;
+}
+
+.container {
+    max-width: 900px;
+    margin: auto;
+}
+
+button {
+    padding: 13px 20px;
+    margin: 8px;
+    border: none;
+    border-radius: 8px;
+    background: #2878ee;
+    color: white;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+button:hover {
+    background: #145ac0;
+}
+
+.panel {
+    background: #1d2b40;
+    padding: 20px;
+    margin: 20px 0;
+    border-radius: 15px;
+}
+
+.led-container {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 20px;
+}
+
+.led-box {
+    background: #25364d;
+    padding: 20px;
+    border-radius: 12px;
+}
+
+.led {
+    width: 45px;
+    height: 45px;
+    border-radius: 50%;
+    background: #424e5f;
+    margin: 10px auto;
+    border: 3px solid #68778c;
+}
+
+.active {
+    background: #00ff72;
+    box-shadow: 0 0 25px #00ff72;
+    border-color: #aaffcc;
+}
+
+#webcam-container canvas {
+    max-width: 100%;
+    border-radius: 10px;
+}
+
+.status {
+    font-weight: bold;
+    color: #ff6565;
+}
+
+.connected {
+    color: #00ff72;
+}
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+<h1>TEACHABLE MACHINE + ARDUINO</h1>
+<p>Sistema de reconocimiento de 6 clases</p>
+
+<div class="panel">
+
+<h2>Conexión Arduino</h2>
+
+<p id="arduinoStatus" class="status">
+Arduino desconectado
+</p>
+
+<button onclick="connectArduino()">
+Conectar con Arduino
+</button>
+
+<button onclick="virtualMode()">
+Modo virtual
+</button>
+
+</div>
+
+<div class="panel">
+
+<h2>Reconocimiento de imágenes</h2>
+
+<button onclick="startCamera()">
+Iniciar cámara
+</button>
+
+<button onclick="stopCamera()">
+Detener cámara
+</button>
+
+<div id="webcam-container"></div>
+
+<h3 id="prediction">Esperando reconocimiento...</h3>
+
+</div>
+
+<div class="panel">
+
+<h2>Indicadores LED</h2>
+
+<div class="led-container" id="ledContainer"></div>
+
+</div>
+
+</div>
+
+<script>
+
+const CLASS_COUNT = 6;
+
+let model;
+let webcam;
+let running = false;
+let port;
+let writer;
+
+let virtual = false;
+let lastClass = -1;
+
+let classNames = [];
+
+const ledContainer =
+document.getElementById("ledContainer");
+
+// Crear los seis LEDs
+function createLEDs() {
+
+    ledContainer.innerHTML = "";
+
+    for(let i = 0; i < CLASS_COUNT; i++) {
+
+        let box = document.createElement("div");
+        box.className = "led-box";
+
+        box.innerHTML = `
+            <h3 class="className">Clase ${i+1}</h3>
+            <div class="led" id="led${i}"></div>
+            <p>LED ${i+1}</p>
+        `;
+
+        ledContainer.appendChild(box);
+    }
+}
+
+// Cargar modelo
+async function loadModel() {
+
+    try {
+
+        model = await tmImage.load(
+            "./model.json",
+            "./metadata.json"
+        );
+
+        classNames = model.getClassLabels();
+
+        createLEDs();
+
+        document.querySelectorAll(".className")
+        .forEach((element, index) => {
+            element.textContent =
+                classNames[index] || `Clase ${index+1}`;
+        });
+
+        console.log("Modelo cargado correctamente");
+
+    } catch(error) {
+
+        alert("Error cargando el modelo: " + error);
+
+    }
+
+}
+
+// Conectar Arduino físico
+async function connectArduino() {
+
+    if(!("serial" in navigator)) {
+
+        alert("Utiliza Chrome o Edge para conectar Arduino.");
+        return;
+
+    }
+
+    try {
+
+        port = await navigator.serial.requestPort();
+
+        await port.open({
+            baudRate: 9600
+        });
+
+        writer = port.writable.getWriter();
+
+        virtual = false;
+
+        document.getElementById("arduinoStatus").textContent =
+            "Arduino UNO conectado";
+
+        document.getElementById("arduinoStatus")
+        .className = "status connected";
+
+    } catch(error) {
+
+        alert("No se pudo conectar: " + error.message);
+
+    }
+
+}
+
+// Modo virtual de LEDs en pantalla
+function virtualMode() {
+
+    virtual = true;
+
+    document.getElementById("arduinoStatus").textContent =
+        "Modo virtual activo (sin conexión física)";
+
+    document.getElementById("arduinoStatus")
+    .className = "status connected";
+
+}
+
+// Enviar datos a Arduino
+async function sendArduino(value) {
+
+    if(virtual || !writer) return;
+
+    try {
+
+        await writer.write(
+            new TextEncoder().encode(value + "\n")
+        );
+
+    } catch(error) {
+
+        console.error("Error serial:", error);
+
+    }
+
+}
+
+// Apagar todos los LEDs
+function turnOffLEDs() {
+
+    for(let i = 0; i < CLASS_COUNT; i++) {
+
+        document.getElementById("led" + i)
+        .classList.remove("active");
+
+    }
+
+}
+
+// Activar LED correspondiente
+async function activateLED(index) {
+
+    turnOffLEDs();
+
+    document.getElementById("led" + index)
+    .classList.add("active");
+
+    if(index !== lastClass) {
+
+        await sendArduino(index + 1);
+
+        lastClass = index;
+
+    }
+
+}
+
+// Iniciar cámara
+async function startCamera() {
+
+    if(!model) {
+
+        alert("El modelo todavía no está cargado.");
+        return;
+
+    }
+
+    if(running) return;
+
+    try {
+
+        webcam = new tmImage.Webcam(400, 300, true);
+
+        await webcam.setup();
+        await webcam.play();
+
+        document.getElementById("webcam-container")
+        .innerHTML = "";
+
+        document.getElementById("webcam-container")
+        .appendChild(webcam.canvas);
+
+        running = true;
+
+        loop();
+
+    } catch(error) {
+
+        alert("Error con la cámara: " + error);
+
+    }
+
+}
+
+// Reconocimiento continuo
+async function loop() {
+
+    if(!running) return;
+
+    webcam.update();
+
+    const predictions =
+        await model.predict(webcam.canvas);
+
+    predictions.sort(
+        (a,b) => b.probability - a.probability
+    );
+
+    const best = predictions[0];
+
+    document.getElementById("prediction").textContent =
+        "Clase detectada: " +
+        best.className +
+        " (" +
+        (best.probability * 100).toFixed(1) +
+        "%)";
+
+    const index = classNames.indexOf(best.className);
+
+    if(best.probability >= 0.75 && index >= 0) {
+
+        await activateLED(index);
+
+    } else {
+
+        turnOffLEDs();
+
+        if(lastClass !== 0) {
+            await sendArduino(0);
+            lastClass = 0;
+        }
+
+    }
+
+    if(running) {
+        requestAnimationFrame(loop);
+    }
+
+}
+
+// Detener cámara
+function stopCamera() {
+
+    running = false;
+
+    if(webcam) {
+        webcam.stop();
+        webcam = null;
+    }
+
+    turnOffLEDs();
+
+    sendArduino(0);
+
+    lastClass = 0;
+
+}
+
+// Crear LEDs y cargar modelo automáticamente
+createLEDs();
+loadModel();
+
+</script>
+
+</body>
+</html>
